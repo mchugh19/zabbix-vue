@@ -104,10 +104,30 @@ export class Zabbix {
     if (authMode === "body") {
       request["auth"] = this.auth;
     }
-    let response = await this._postJsonRpc(this.url, JSON.stringify(request), authMode === "header");
+    let response;
+    let bodyAttempted = false;
+    try {
+      response = await this._postJsonRpc(this.url, JSON.stringify(request), authMode === "header");
+    } catch (error) {
+      if (authMode === "header" && this.auth) {
+        // No JSON-RPC response came back (e.g. the CORS preflight
+        // refused the Authorization header, so the POST was never
+        // sent) — the error-based fallback below never runs, so
+        // retry here with body auth, which sends no such header.
+        console.log("ZABLIB Bearer request failed before a response — retrying with body auth");
+        request["auth"] = this.auth;
+        response = await this._postJsonRpc(this.url, JSON.stringify(request), false);
+        bodyAttempted = true;
+        if (!response.error) {
+          this._authMode = "body";
+        }
+      } else {
+        throw error;
+      }
+    }
 
     if (response.error) {
-      if (authMode === "header" && this.auth && this._isAuthError(response.error)) {
+      if (authMode === "header" && !bodyAttempted && this.auth && this._isAuthError(response.error)) {
         // Legacy servers ignore the Authorization header, so the call
         // arrives unauthenticated — retry with body auth. Cache body
         // mode only when the retry succeeds: an expired session
