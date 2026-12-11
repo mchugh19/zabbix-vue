@@ -242,6 +242,43 @@ describe('Zabbix class', () => {
       expect(z._authMode).toBe('body');
     });
 
+    it('falls back to body "auth" when the Bearer request fails before a response (CORS preflight)', async () => {
+      // The CORS preflight refuses the Authorization header, so fetch
+      // rejects and no JSON-RPC response ever arrives to trigger the
+      // error-based fallback — the retry must happen on the throw.
+      const fetchSpy = vi.fn()
+        .mockRejectedValueOnce(new TypeError('Failed to fetch'))
+        .mockResolvedValueOnce({ ok: true, json: async () => jsonRpcOk([{ triggerid: '30' }]) });
+      vi.stubGlobal('fetch', fetchSpy);
+
+      const z = new Zabbix('http://z/api', 'admin', 'secret', null, '6.4.0');
+      z.auth = 'my-session-token';
+      const result = await z.call('trigger.get', {});
+
+      expect(sentHeaders(fetchSpy, 0).get('authorization')).toBe('Bearer my-session-token');
+      expect(sentBody(fetchSpy, 0)).not.toHaveProperty('auth');
+      expect(sentBody(fetchSpy, 1)).toHaveProperty('auth', 'my-session-token');
+      expect(sentHeaders(fetchSpy, 1).get('authorization')).toBeFalsy();
+      expect(result.result).toEqual([{ triggerid: '30' }]);
+      expect(z._authMode).toBe('body');
+    });
+
+    it('still throws when the body fallback also fails before a response', async () => {
+      const fetchSpy = vi.fn()
+        .mockRejectedValueOnce(new TypeError('Failed to fetch'))
+        .mockRejectedValueOnce(new TypeError('Failed to fetch'));
+      vi.stubGlobal('fetch', fetchSpy);
+
+      const z = new Zabbix('http://z/api', 'admin', 'secret', null, '6.4.0');
+      z.auth = 'tok';
+
+      await expect(z.call('trigger.get', {})).rejects.toThrow(
+        'Failed to communicate with server'
+      );
+      expect(fetchSpy).toHaveBeenCalledTimes(2);
+      expect(z._authMode).toBeNull();
+    });
+
     it('caches auth mode: uses body auth directly on subsequent calls', async () => {
       const fetchSpy = mockFetch([
         jsonRpcError(-32602, 'Invalid params', 'Not authorised.'),
